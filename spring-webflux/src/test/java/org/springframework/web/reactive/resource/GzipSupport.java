@@ -19,14 +19,18 @@ package org.springframework.web.reactive.resource;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.zip.GZIPOutputStream;
 
 import org.junit.jupiter.api.extension.AfterEachCallback;
+import org.junit.jupiter.api.extension.BeforeEachCallback;
 import org.junit.jupiter.api.extension.ExtensionContext;
 import org.junit.jupiter.api.extension.ExtensionContext.Namespace;
 import org.junit.jupiter.api.extension.ExtensionContext.Store;
@@ -42,16 +46,36 @@ import org.springframework.util.FileCopyUtils;
  * @author Andy Wilkinson
  * @since 5.2.2
  */
-class GzipSupport implements AfterEachCallback, ParameterResolver {
+class GzipSupport implements BeforeEachCallback, AfterEachCallback, ParameterResolver {
 
 	private static final Namespace namespace = Namespace.create(GzipSupport.class);
 
+	// Test classes sharing the same gzipped fixtures may run in parallel forks
+	// (maxParallelForks), so serialize them with a cross-process file lock.
+	private static final Path lockFile =
+			Paths.get(System.getProperty("java.io.tmpdir"), "spring-webflux-gzip-support.lock");
+
+	@Override
+	public void beforeEach(ExtensionContext context) throws Exception {
+		FileChannel channel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+		getStore(context).put(FileLock.class, channel.lock());
+	}
+
 	@Override
 	public void afterEach(ExtensionContext context) throws Exception {
-		GzippedFiles gzippedFiles = getStore(context).remove(GzippedFiles.class, GzippedFiles.class);
-		if (gzippedFiles != null) {
-			for (File gzippedFile: gzippedFiles.created) {
-				gzippedFile.delete();
+		try {
+			GzippedFiles gzippedFiles = getStore(context).remove(GzippedFiles.class, GzippedFiles.class);
+			if (gzippedFiles != null) {
+				for (File gzippedFile: gzippedFiles.created) {
+					gzippedFile.delete();
+				}
+			}
+		}
+		finally {
+			FileLock lock = getStore(context).remove(FileLock.class, FileLock.class);
+			if (lock != null) {
+				lock.release();
+				lock.channel().close();
 			}
 		}
 	}
